@@ -1,0 +1,289 @@
+rules_version = '2';
+
+// Unipark · reglas de Firestore (plan Spark: sin Cloud Functions).
+//
+// Como no hay servidor propio, estas reglas son la ÚNICA barrera de seguridad:
+// la app escribe directamente en Firestore y aquí se valida cada escritura.
+//
+// - Los roles viven en users/{uid}.rol. Nadie puede asignarse GUARDIA ni ADMIN:
+//   el primer administrador se pone a mano en la consola de Firebase.
+// - Un QR es "UNIPARK2.<tokenId>", donde tokenId es un ID aleatorio de 20 caracteres
+//   (unos 119 bits) de qrTokens. Es válido solo si existe, no se ha usado, es el QR
+//   activo del usuario y tiene menos de 3 minutos (se valida con la hora del servidor).
+// - Cada entrada o salida queda atada a un evento de auditoría (users.lastEventId).
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- Utilidades ----------
+    function signedIn() { return request.auth != null; }
+    function isUser(uid) { return signedIn() && request.auth.uid == uid; }
+    function plateDoc(p) { return /databases/$(database)/documents/plates/$(p); }
+    function cedulaDoc(c) { return /databases/$(database)/documents/cedulas/$(c); }
+    function tokenDoc(t) { return /databases/$(database)/documents/qrTokens/$(t); }
+    function eventDoc(e) { return /databases/$(database)/documents/events/$(e); }
+    function parkingDoc(p) { return /databases/$(database)/documents/parkings/$(p); }
+    function userDoc(uid) { return /databases/$(database)/documents/users/$(uid); }
+
+    function myRole() {
+      return exists(userDoc(request.auth.uid)) ? get(userDoc(request.auth.uid)).data.rol : '';
+    }
+    function isAdmin() { return signedIn() && myRole() == 'ADMIN'; }
+    function isStaff() { return signedIn() && myRole() in ['GUARDIA', 'ADMIN']; }
+
+    function changedOnly(keys) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
+    }
+
+    // Texto plano con longitud acotada y sin marcado HTML.
+    function cleanText(s, minLen, maxLen) {
+      return s is string && s.size() >= minLen && s.size() <= maxLen && !s.matches('.*[<>].*');
+    }
+
+    // Para exigir correo institucional, cambia "true" por, por ejemplo:
+    //   request.auth.token.email.matches('.*@correounivalle[.]edu[.]co$')
+    function emailAllowed() { return true; }
+
+    // Las cuentas de Google llegan con el correo verificado.
+    function emailVerified() { return true; }
+
+    // ---------- Vehículo (placas colombianas) ----------
+    function validPlate(p, t) {
+      return p is string && (
+        (t in ['AUTOMOVIL', 'CAMIONETA'] && p.matches('[A-Z]{3}[0-9]{3}')) ||
+        (t == 'MOTOCICLETA' && p.matches('[A-Z]{3}[0-9]{2}[A-Z]?')) ||
+        (t in ['BICICLETA', 'OTRO'] && p.matches('[A-Z0-9]{4,10}'))
+      );
+    }
+    function validVehicle(v) {
+      return v is map
+        && v.keys().hasAll(['placa', 'modelo', 'tipo', 'color'])
+        && v.keys().hasOnly(['placa', 'modelo', 'tipo', 'color'])
+        && v.tipo in ['AUTOMOVIL', 'MOTOCICLETA', 'CAMIONETA', 'BICICLETA', 'OTRO']
+        && validPlate(v.placa, v.tipo)
+        && cleanText(v.modelo, 3, 60)
+        && cleanText(v.color, 1, 30);
+    }
+    // La placa nueva queda reservada a nombre del usuario en la misma escritura.
+    function plateReservedFor(v, uid) {
+      return v == null || getAfter(plateDoc(v.placa)).data.uid == uid;
+    }
+
+    // ---------- Usuarios ----------
+    function userKeys() {
+      return ['nombre', 'cedula', 'email', 'rol', 'facultad', 'vehiculo', 'dentro',
+              'parkingActualId', 'parkingActualNombre', 'activeQrTokenId', 'lastEventId',
+              'fcmTokens', 'createdAt'];
+    }
+
+    function validNewUser(uid) {
+      let d = request.resource.data;
+      return d.keys().hasAll(userKeys()) && d.keys().hasOnly(userKeys())
+        && emailAllowed()
+        && cleanText(d.nombre, 3, 80) && d.nombre.matches('.*[^ ] +[^ ].*')
+        && d.cedula is string && d.cedula.matches('[0-9]{5,12}')
+        && d.email == request.auth.token.email
+        && d.rol in ['ESTUDIANTE', 'DOCENTE', 'ADMINISTRATIVO']
+        && cleanText(d.facultad, 0, 80)
+        && (d.vehiculo == null || validVehicle(d.vehiculo))
+        && plateReservedFor(d.vehiculo, uid)
+        && getAfter(cedulaDoc(d.cedula)).data.uid == uid
+        && d.dentro == false
+        && d.parkingActualId == null && d.parkingActualNombre == null
+        && d.activeQrTokenId == null && d.lastEventId == null
+        && d.fcmTokens is list && d.fcmTokens.size() == 0
+        && d.createdAt == request.time;
+    }
+
+    // El dueño registra o quita sus tokens de notificaciones.
+    function ownerFcmUpdate(uid) {
+      return isUser(uid) && changedOnly(['fcmTokens'])
+        && request.resource.data.fcmTokens is list
+        && request.resource.data.fcmTokens.size() <= 10;
+    }
+
+    // El dueño cambia su vehículo (no mientras esté dentro). Invalida el QR activo.
+    function ownerVehicleUpdate(uid) {
+      let before = resource.data.vehiculo;
+      let after = request.resource.data.vehiculo;
+      return isUser(uid) && changedOnly(['vehiculo', 'activeQrTokenId'])
+        && resource.data.dentro == false
+        && request.resource.data.activeQrTokenId == null
+        && (after == null || validVehicle(after))
+        && plateReservedFor(after, uid)
+        // La placa anterior se libera en la misma escritura.
+        && (before == null || (after != null && after.placa == before.placa)
+            || !existsAfter(plateDoc(before.placa)));
+    }
+
+    // El dueño emite un QR nuevo: máximo uno cada 3 s, con vehículo y correo verificado.
+    function ownerQrUpdate(uid) {
+      let d = request.resource.data;
+      return isUser(uid) && changedOnly(['activeQrTokenId', 'lastQrIssuedAt'])
+        && emailVerified()
+        && resource.data.vehiculo != null
+        && d.lastQrIssuedAt == request.time
+        && (resource.data.get('lastQrIssuedAt', null) == null
+            || request.time > resource.data.lastQrIssuedAt + duration.value(3, 's'))
+        && d.activeQrTokenId is string
+        && getAfter(tokenDoc(d.activeQrTokenId)).data.uid == uid
+        && getAfter(tokenDoc(d.activeQrTokenId)).data.issuedAt == request.time;
+    }
+
+    // Un guardia registra la entrada o salida. Exige un evento de auditoría creado
+    // por ese guardia en la misma escritura.
+    function staffMovementUpdate(uid) {
+      let d = request.resource.data;
+      let ev = getAfter(eventDoc(d.lastEventId)).data;
+      let isEntrada = d.dentro == true;
+      let isSalida = d.dentro == false;
+      return isStaff()
+        && changedOnly(['dentro', 'parkingActualId', 'parkingActualNombre', 'activeQrTokenId', 'lastEventId'])
+        && d.lastEventId is string
+        && ev.uid == uid && ev.guardUid == request.auth.uid
+        && ev.estado == 'AUTORIZADO' && ev.createdAt == request.time
+        && (
+             // Al entrar, el QR ya quedó usado: se retira del usuario (igual que al salir).
+             (isEntrada && d.activeQrTokenId == null && d.parkingActualId == ev.parkingId && d.parkingActualNombre is string)
+             ||
+             (isSalida && d.activeQrTokenId == null && d.parkingActualId == null && d.parkingActualNombre == null)
+           );
+    }
+
+    // El administrador cambia el rol de otra persona (nunca el suyo).
+    function adminRoleUpdate(uid) {
+      return isAdmin() && request.auth.uid != uid && changedOnly(['rol'])
+        && request.resource.data.rol in ['ESTUDIANTE', 'DOCENTE', 'ADMINISTRATIVO', 'GUARDIA', 'ADMIN'];
+    }
+
+    match /users/{uid} {
+      allow get: if isUser(uid) || isStaff();
+      allow list: if isStaff();
+      allow create: if isUser(uid) && validNewUser(uid);
+      allow update: if ownerFcmUpdate(uid) || ownerVehicleUpdate(uid) || ownerQrUpdate(uid)
+                    || staffMovementUpdate(uid) || adminRoleUpdate(uid);
+      allow delete: if false;
+    }
+
+    // Notificaciones "Código escaneado": las crea el guardia y las lee el dueño.
+    match /users/{uid}/notifications/{nid} {
+      allow read: if isUser(uid);
+      allow update: if isUser(uid) && changedOnly(['read']) && request.resource.data.read == true;
+      allow delete: if isUser(uid);
+      allow create: if isStaff()
+        && request.resource.data.keys().hasOnly(['titulo', 'mensaje', 'tokenId', 'read', 'createdAt'])
+        && cleanText(request.resource.data.titulo, 1, 80)
+        && cleanText(request.resource.data.mensaje, 1, 200)
+        && (request.resource.data.tokenId == null || request.resource.data.tokenId is string)
+        && request.resource.data.read == false
+        && request.resource.data.createdAt == request.time;
+    }
+
+    // ---------- Unicidad de cédula y placa ----------
+    // Crear un documento que ya existe cuenta como "update", así que queda denegado:
+    // eso impide que dos cuentas usen la misma cédula o la misma placa.
+    match /cedulas/{cedula} {
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['uid'])
+        && request.resource.data.uid == request.auth.uid
+        && !exists(userDoc(request.auth.uid))
+        && getAfter(userDoc(request.auth.uid)).data.cedula == cedula;
+      allow read, update, delete: if false;
+    }
+
+    match /plates/{placa} {
+      allow get: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['uid'])
+        && request.resource.data.uid == request.auth.uid
+        && getAfter(userDoc(request.auth.uid)).data.vehiculo.placa == placa;
+      allow delete: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid
+        && (getAfter(userDoc(request.auth.uid)).data.vehiculo == null
+            || getAfter(userDoc(request.auth.uid)).data.vehiculo.placa != placa));
+      allow update: if false;
+    }
+
+    // ---------- QR de un solo uso ----------
+    match /qrTokens/{tokenId} {
+      allow get: if isStaff() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow list: if signedIn() && resource.data.uid == request.auth.uid;
+
+      allow create: if signedIn()
+        && tokenId.size() >= 20
+        && request.resource.data.keys().hasAll(['uid', 'placa', 'issuedAt', 'used'])
+        && request.resource.data.keys().hasOnly(['uid', 'placa', 'issuedAt', 'used'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.placa == get(userDoc(request.auth.uid)).data.vehiculo.placa
+        && request.resource.data.issuedAt == request.time
+        && request.resource.data.used == false
+        && getAfter(userDoc(request.auth.uid)).data.activeQrTokenId == tokenId;
+
+      // Solo un guardia lo marca como usado, una vez, antes de vencer (180 s + 5 s de gracia).
+      allow update: if isStaff()
+        && resource.data.used == false
+        && request.time < resource.data.issuedAt + duration.value(185, 's')
+        && changedOnly(['used', 'usedAt', 'usedBy', 'parkingId'])
+        && request.resource.data.used == true
+        && request.resource.data.usedAt == request.time
+        && request.resource.data.usedBy == request.auth.uid
+        && exists(parkingDoc(request.resource.data.parkingId))
+        && get(userDoc(resource.data.uid)).data.activeQrTokenId == tokenId
+        && get(userDoc(resource.data.uid)).data.vehiculo.placa == resource.data.placa;
+
+      allow delete: if signedIn() && (resource == null || resource.data.uid == request.auth.uid);
+    }
+
+    // ---------- Parqueaderos ----------
+    function validParkingInfo(d) {
+      return cleanText(d.nombre, 3, 60) && d.capacidad is int && d.capacidad >= 1 && d.capacidad <= 5000;
+    }
+
+    match /parkings/{parkingId} {
+      allow read: if signedIn();
+      allow create: if isAdmin()
+        && request.resource.data.keys().hasAll(['nombre', 'capacidad', 'ocupados'])
+        && request.resource.data.keys().hasOnly(['nombre', 'capacidad', 'ocupados'])
+        && validParkingInfo(request.resource.data)
+        && request.resource.data.ocupados == 0;
+      allow update: if (isAdmin() && changedOnly(['nombre', 'capacidad']) && validParkingInfo(request.resource.data))
+        || (isStaff() && changedOnly(['ocupados'])
+            && request.resource.data.ocupados is int
+            && request.resource.data.ocupados >= 0
+            && request.resource.data.ocupados <= resource.data.capacidad
+            && request.resource.data.ocupados - resource.data.ocupados in [-1, 1]);
+      allow delete: if isAdmin();
+    }
+
+    // ---------- Eventos de acceso (auditoría: no se editan ni se borran) ----------
+    function eventKeys() {
+      return ['placa', 'uid', 'nombre', 'tipo', 'estado', 'metodo', 'motivo', 'guardUid',
+              'guardNombre', 'parkingId', 'parkingNombre', 'tokenId', 'createdAt'];
+    }
+
+    match /events/{eventId} {
+      allow get, list: if isStaff() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isStaff()
+        && request.resource.data.keys().hasAll(eventKeys())
+        && request.resource.data.keys().hasOnly(eventKeys())
+        && request.resource.data.placa is string && request.resource.data.placa.size() <= 12
+        && (request.resource.data.uid == null || request.resource.data.uid is string)
+        && cleanText(request.resource.data.nombre, 1, 80)
+        && request.resource.data.tipo in ['ENTRADA', 'SALIDA']
+        && request.resource.data.estado in ['AUTORIZADO', 'DENEGADO']
+        && request.resource.data.metodo in ['QR', 'PLACA']
+        && (request.resource.data.motivo == null || cleanText(request.resource.data.motivo, 0, 200))
+        && request.resource.data.guardUid == request.auth.uid
+        && request.resource.data.guardNombre == get(userDoc(request.auth.uid)).data.nombre
+        && exists(parkingDoc(request.resource.data.parkingId))
+        && cleanText(request.resource.data.parkingNombre, 1, 60)
+        && (request.resource.data.tokenId == null || request.resource.data.tokenId is string)
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Todo lo demás queda cerrado.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Unipark</string>
+    <string name="channel_access_id">accesos</string>
+    <string name="channel_access_name">Accesos al parqueadero</string>
+</resources>
