@@ -8,18 +8,31 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 
 object QrBitmap {
-    fun create(text: String, width: Int = 800, height: Int = 800): Bitmap {
-        val hints = mutableMapOf<EncodeHintType, Any>().apply {
-            put(EncodeHintType.ERROR_CORRECTION, ErrorCorrectionLevel.H) // Alta corrección de errores (30%) para escaneo robusto
-            put(EncodeHintType.MARGIN, 2) // Margen de zona silenciosa adecuado para detección de escáneres
-        }
-        val bitMatrix = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, width, height, hints)
-        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565)
-        for (x in 0 until width) {
-            for (y in 0 until height) {
-                bmp.setPixel(x, y, if (bitMatrix[x, y]) Color.BLACK else Color.WHITE)
+    /**
+     * Genera el QR con módulos de tamaño entero y nítidos.
+     *
+     * - Corrección M: el texto es corto y en una pantalla no hay manchas; con H el código salía
+     *   más denso (módulos más pequeños) y costaba leerlo.
+     * - Zona silenciosa de 4 módulos, la que pide el estándar.
+     * - Cada módulo mide exactamente [pixelsPerModule] píxeles, sin bordes borrosos.
+     */
+    fun create(text: String, pixelsPerModule: Int = 16): Bitmap {
+        val hints = mapOf(
+            EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M,
+            EncodeHintType.MARGIN to 4,
+            EncodeHintType.CHARACTER_SET to "UTF-8"
+        )
+        // Con tamaño 0 la matriz sale con un píxel por módulo.
+        val matrix = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0, hints)
+        val modules = matrix.width
+        val size = modules * pixelsPerModule
+        val pixels = IntArray(size * size)
+        for (y in 0 until size) {
+            val my = y / pixelsPerModule
+            for (x in 0 until size) {
+                pixels[y * size + x] = if (matrix[x / pixelsPerModule, my]) Color.BLACK else Color.WHITE
             }
         }
-        return bmp
+        return Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
     }
 }

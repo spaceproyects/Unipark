@@ -1,6 +1,8 @@
 package co.edu.univalle.unipark.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -8,6 +10,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import co.edu.univalle.unipark.R
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -18,8 +22,23 @@ import co.edu.univalle.unipark.util.Biometrics
 import co.edu.univalle.unipark.util.findActivity
 import kotlinx.coroutines.launch
 
+/**
+ * Raíz de la app. Muestra los mensajes de [AppMessages] en todas las pantallas: dentro de la
+ * app los muestra MainScaffold (encima de la barra inferior); en el resto, este contenedor.
+ */
 @Composable
 fun UniparkRoot(container: Any?) {
+    var inMainScaffold by remember { mutableStateOf(false) }
+    Box(modifier = Modifier.fillMaxSize()) {
+        UniparkContent(container, onMainScaffold = { inMainScaffold = it })
+        if (!inMainScaffold) {
+            AppSnackbarHost(modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
+        }
+    }
+}
+
+@Composable
+private fun UniparkContent(container: Any?, onMainScaffold: (Boolean) -> Unit) {
     if (container == null) {
         ScreenSurface {
             Column(
@@ -39,10 +58,19 @@ fun UniparkRoot(container: Any?) {
 
     var unlocked by remember { mutableStateOf(false) }
 
+    val showsMain = state is SessionState.Ready && !(biometricLock == true && !unlocked)
+    LaunchedEffect(showsMain) { onMainScaffold(showsMain) }
+
     when (val s = state) {
         is SessionState.Loading -> {
             Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.primary) {
-                Box(contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    Surface(shape = RoundedCornerShape(28.dp), color = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(120.dp)) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Image(painter = painterResource(R.drawable.logo_unipark), contentDescription = null, modifier = Modifier.size(88.dp))
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(20.dp))
                     Text(text = "Unipark", style = MaterialTheme.typography.displayLarge, color = MaterialTheme.colorScheme.onPrimary)
                 }
             }

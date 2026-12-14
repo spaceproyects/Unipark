@@ -106,9 +106,11 @@ fun GuardScreen() {
                         modifier = Modifier.fillMaxSize(),
                         torchEnabled = torchEnabled,
                         onQrScanned = { qr ->
+                            scanningActive = false
                             if (selectedParking != null) {
                                 viewModel.onQrDetected(qr, selectedParking.id)
-                                scanningActive = false
+                            } else {
+                                AppMessages.error("Selecciona el parqueadero de turno antes de escanear.")
                             }
                         }
                     )

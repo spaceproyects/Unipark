@@ -1,5 +1,6 @@
 package co.edu.univalle.unipark.ui.auth
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -8,6 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
@@ -16,6 +18,7 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import co.edu.univalle.unipark.BuildConfig
+import co.edu.univalle.unipark.R
 import co.edu.univalle.unipark.UniparkApp
 import co.edu.univalle.unipark.data.userMessage
 import co.edu.univalle.unipark.domain.*
@@ -96,6 +99,8 @@ fun LoginScreen(onNavigateToRegister: () -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
+            Image(painter = painterResource(R.drawable.logo_unipark), contentDescription = "Logo de Unipark", modifier = Modifier.size(96.dp))
+            Spacer(modifier = Modifier.height(12.dp))
             Text(text = "Unipark", style = MaterialTheme.typography.displaySmall, color = MaterialTheme.colorScheme.primary)
             Spacer(modifier = Modifier.height(8.dp))
             Text(text = "Control de Acceso Vehicular Univalle", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

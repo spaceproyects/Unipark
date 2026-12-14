@@ -19,6 +19,7 @@ import co.edu.univalle.unipark.ui.guard.GuardScreen
 import co.edu.univalle.unipark.ui.history.HistoryScreen
 import co.edu.univalle.unipark.ui.profile.ProfileScreen
 import co.edu.univalle.unipark.ui.admin.AdminScreen
+import co.edu.univalle.unipark.ui.components.AppSnackbarHost
 
 @Composable
 fun MainScaffold(
@@ -49,6 +50,7 @@ fun MainScaffold(
 
     Scaffold(
         contentWindowInsets = WindowInsets(0),
+        snackbarHost = { AppSnackbarHost() },
         bottomBar = {
             if (showBottomBar) {
                 NavigationBar {
@@ -142,7 +144,17 @@ fun MainScaffold(
                         navController.navigate("inicio") { popUpTo("inicio") { inclusive = true } }
                     }
                 } else {
-                    QrScreen(profile = profile)
+                    QrScreen(
+                        profile = profile,
+                        // Tras el escaneo se vuelve a Inicio y se descarta esta pantalla (sin
+                        // guardar su estado), así la próxima vez se genera un QR nuevo para salir.
+                        onScanned = {
+                            navController.navigate("inicio") {
+                                popUpTo(navController.graph.findStartDestination().id) { inclusive = true }
+                                launchSingleTop = true
+                            }
+                        }
+                    )
                 }
             }
             composable("guard") {

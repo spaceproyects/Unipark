@@ -2,7 +2,6 @@ package co.edu.univalle.unipark.ui.components
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -50,11 +49,7 @@ fun AppSnackbarHost(modifier: Modifier = Modifier) {
         }
     }
 
-    Box(
-        modifier = modifier
-            .navigationBarsPadding()
-            .imePadding()
-    ) {
+    Box(modifier = modifier.imePadding()) {
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp)

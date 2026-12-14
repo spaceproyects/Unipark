@@ -4,6 +4,7 @@ import co.edu.univalle.unipark.domain.QrToken
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.tasks.await
 
 /**
@@ -30,37 +31,42 @@ class QrRepository {
     private val firestore = FirebaseFirestore.getInstance()
     private val auth = FirebaseAuth.getInstance()
 
+    /** Último QR emitido en esta sesión de la app, con el desfase de reloj ya medido. */
+    private var lastToken: QrToken? = null
+
+    /**
+     * Devuelve el QR vigente o emite uno nuevo.
+     *
+     * Solo se reutiliza un QR emitido en esta sesión, porque de él se conoce la hora real de
+     * emisión y el desfase del reloj. Un QR viejo nunca se muestra con una cuenta regresiva
+     * nueva: el servidor lo rechazaría como expirado.
+     */
     suspend fun getOrCreateToken(): QrToken {
         val user = auth.currentUser ?: throw UserFacingException("Debes iniciar sesión.")
-        val uid = user.uid
-        val userRef = firestore.collection("users").document(uid)
-        val snap = userRef.get().await()
+        val snap = firestore.collection("users").document(user.uid).get().await()
         if (!snap.exists()) throw UserFacingException("Completa tu perfil primero.")
 
-        val activeTokenId = snap.getString("activeQrTokenId")
-        val dentro = snap.getBoolean("dentro") ?: false
-
-        if (activeTokenId != null) {
-            val tokenDoc = firestore.collection("qrTokens").document(activeTokenId).get().await()
-            if (tokenDoc.exists()) {
-                val issuedAt = tokenDoc.getTimestamp("issuedAt")?.toDate()?.time
-                val now = System.currentTimeMillis()
-                // Si el usuario está dentro, o si el token aún no ha expirado, lo reutilizamos (mismo código para entrar y salir)
-                if (dentro || (issuedAt != null && now <= issuedAt + TTL_MILLIS + 60000L)) {
-                    val serverIssued = issuedAt ?: now
-                    return QrToken(
-                        qr = QrFormat.encode(activeTokenId),
-                        tokenId = activeTokenId,
-                        expiresAtMillis = if (dentro) now + 86400000L else serverIssued + TTL_MILLIS,
-                        clockOffsetMillis = 0L
-                    )
-                }
-            }
+        val cached = lastToken
+        if (cached != null &&
+            cached.tokenId == snap.getString("activeQrTokenId") &&
+            cached.remainingMillis(System.currentTimeMillis()) > MIN_REMAINING_TO_REUSE
+        ) {
+            return cached
         }
         return issueToken()
     }
 
     suspend fun issueToken(): QrToken {
+        return try {
+            issueTokenOnce()
+        } catch (e: UserFacingException) {
+            // Las reglas exigen 3 s entre emisiones: si se pidió muy seguido, se reintenta una vez.
+            delay(3500L)
+            issueTokenOnce()
+        }
+    }
+
+    private suspend fun issueTokenOnce(): QrToken {
         val user = auth.currentUser ?: throw UserFacingException("Debes iniciar sesión.")
         val uid = user.uid
         val userRef = firestore.collection("users").document(uid)
@@ -114,10 +120,11 @@ class QrRepository {
             tokenId = tokenRef.id,
             expiresAtMillis = serverIssued + TTL_MILLIS,
             clockOffsetMillis = serverIssued - deviceMid
-        )
+        ).also { lastToken = it }
     }
 
     private companion object {
         const val TTL_MILLIS = QrFormat.TTL_SECONDS * 1000
+        const val MIN_REMAINING_TO_REUSE = 20_000L
     }
 }

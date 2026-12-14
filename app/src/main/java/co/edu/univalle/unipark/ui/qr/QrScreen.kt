@@ -10,6 +10,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -20,7 +21,7 @@ import co.edu.univalle.unipark.domain.UserProfile
 import co.edu.univalle.unipark.ui.components.*
 
 @Composable
-fun QrScreen(profile: UserProfile) {
+fun QrScreen(profile: UserProfile, onScanned: () -> Unit = {}) {
     val context = LocalContext.current
     val activity = context as? Activity
     val viewModel: QrViewModel = viewModel()
@@ -29,6 +30,11 @@ fun QrScreen(profile: UserProfile) {
     val remainingMillis by viewModel.remainingMillis.collectAsStateWithLifecycle()
     val isExpired by viewModel.isExpired.collectAsStateWithLifecycle()
     val scannedSuccessfully by viewModel.scannedSuccessfully.collectAsStateWithLifecycle()
+
+    // Cuando el guardia escanea el código, se sale de esta pantalla y se vuelve a Inicio.
+    LaunchedEffect(scannedSuccessfully) {
+        if (scannedSuccessfully) onScanned()
+    }
 
     DisposableEffect(Unit) {
         val window = activity?.window
@@ -83,18 +89,16 @@ fun QrScreen(profile: UserProfile) {
                         Spacer(modifier = Modifier.height(24.dp))
                         PrimaryButton(text = "Generar nuevo QR", onClick = { viewModel.issueNewToken(forceNew = true) })
                     } else if (qrBitmap != null && !isExpired) {
-                        Box(
+                        // El bitmap ya trae la zona silenciosa blanca; se dibuja sin suavizado
+                        // para que los bordes de los módulos queden nítidos.
+                        Image(
+                            bitmap = qrBitmap!!.asImageBitmap(),
+                            contentDescription = "Código QR",
+                            filterQuality = FilterQuality.None,
                             modifier = Modifier
-                                .size(240.dp)
-                                .background(Color.White),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Image(
-                                bitmap = qrBitmap!!.asImageBitmap(),
-                                contentDescription = "QR Code",
-                                modifier = Modifier.size(220.dp)
-                            )
-                        }
+                                .size(260.dp)
+                                .background(Color.White)
+                        )
                         Spacer(modifier = Modifier.height(24.dp))
 
                         val totalDuration = QrFormat.TTL_SECONDS * 1000f

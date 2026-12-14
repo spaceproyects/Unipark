@@ -13,7 +13,6 @@ import kotlinx.coroutines.withContext
 import co.edu.univalle.unipark.UniparkApp
 import co.edu.univalle.unipark.domain.QrToken
 import co.edu.univalle.unipark.domain.UserProfile
-import co.edu.univalle.unipark.data.QrFormat
 import co.edu.univalle.unipark.util.QrBitmap
 import co.edu.univalle.unipark.ui.components.AppMessages
 import co.edu.univalle.unipark.data.userMessage
@@ -46,20 +45,10 @@ class QrViewModel(application: Application) : AndroidViewModel(application) {
     fun loadToken(profile: UserProfile) {
         viewModelScope.launch {
             if (!profile.canUseQr) return@launch
-            if (profile.activeQrTokenId != null) {
-                val now = System.currentTimeMillis()
-                val token = QrToken(
-                    qr = QrFormat.encode(profile.activeQrTokenId),
-                    tokenId = profile.activeQrTokenId,
-                    expiresAtMillis = if (profile.dentro) now + 86400000L else now + QrFormat.TTL_SECONDS * 1000L,
-                    clockOffsetMillis = 0L
-                )
-                _token.value = token
-                generateBitmap(token.qr)
-                startCountdown(token)
-            } else {
-                issueNewToken()
-            }
+            // Siempre se pide al repositorio: reutiliza el QR solo si de verdad sigue vigente.
+            // Antes se mostraba el QR guardado con una cuenta regresiva nueva aunque ya
+            // hubiera vencido, y el guardia lo veía como expirado.
+            issueNewToken()
         }
     }
 
@@ -94,8 +83,9 @@ class QrViewModel(application: Application) : AndroidViewModel(application) {
     private fun startCountdown(token: QrToken) {
         countdownJob?.cancel()
         countdownJob = viewModelScope.launch {
+            var current = token
             while (true) {
-                val rem = token.remainingMillis(System.currentTimeMillis())
+                val rem = current.remainingMillis(System.currentTimeMillis())
                 _remainingMillis.value = rem
                 if (rem <= 0) {
                     if (autoRenewCount < 3) {
@@ -103,6 +93,7 @@ class QrViewModel(application: Application) : AndroidViewModel(application) {
                         try {
                             val t = qrRepo?.getOrCreateToken()
                             if (t != null) {
+                                current = t
                                 _token.value = t
                                 generateBitmap(t.qr)
                                 continue
@@ -131,7 +122,9 @@ class QrViewModel(application: Application) : AndroidViewModel(application) {
                         _qrBitmap.value = null // Hace desaparecer el QR de la pantalla
                         _token.value = null
                         val matchedNotif = notifications.find { it.tokenId == currentTokenId }
-                        AppMessages.success(matchedNotif?.mensaje ?: "Acceso registrado con éxito.")
+                        AppMessages.success(
+                            "¡Código escaneado con éxito! " + (matchedNotif?.mensaje ?: "Acceso registrado.")
+                        )
                         countdownJob?.cancel()
                     }
                 }

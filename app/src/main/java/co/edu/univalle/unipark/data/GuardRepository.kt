@@ -71,9 +71,11 @@ class GuardRepository {
                     return result(false, tipo, motivo, user, parking, parking.ocupados)
                 }
 
-                // Chequeo previo con margen amplio; la hora exacta la verifican las reglas en el servidor.
+                // Chequeo previo solo para QR claramente viejos. Usa el reloj de este teléfono, que
+                // puede estar adelantado, así que el margen es amplio; la vigencia exacta (3 min)
+                // la verifican las reglas con la hora del servidor.
                 val obviouslyExpired = issuedAt == null ||
-                    Timestamp.now().toDate().time > issuedAt.toDate().time + (QrFormat.TTL_SECONDS + 60) * 1000
+                    Timestamp.now().toDate().time > issuedAt.toDate().time + QrFormat.TTL_SECONDS * 1000 + CLOCK_MARGIN_MILLIS
 
                 when {
                     obviouslyExpired -> deny("QR expirado. Pide al usuario que genere uno nuevo.")
@@ -310,6 +312,10 @@ class GuardRepository {
                 "createdAt" to FieldValue.serverTimestamp()
             )
         )
+    }
+
+    private companion object {
+        const val CLOCK_MARGIN_MILLIS = 10 * 60 * 1000L
     }
 
     private fun denied(motivo: String) = GuardResult(

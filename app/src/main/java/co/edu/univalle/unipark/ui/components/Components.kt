@@ -379,23 +379,23 @@ fun ScreenHeader(title: String, modifier: Modifier = Modifier, onBackClick: (() 
 
 @Composable
 fun HeroHeader(title: String, subtitle: String? = null, modifier: Modifier = Modifier) {
-    val primaryColor = MaterialTheme.colorScheme.primary
-    val secondaryColor = MaterialTheme.colorScheme.primaryContainer
+    // Colores fijos de la marca: el texto blanco se lee igual en tema claro y oscuro.
     Box(
         modifier = modifier
             .fillMaxWidth()
             .background(
                 brush = Brush.verticalGradient(
-                    colors = listOf(primaryColor, secondaryColor)
+                    colors = listOf(Color(0xFFC8102E), Color(0xFF8E0019))
                 )
             )
-            .padding(24.dp)
+            .statusBarsPadding()
+            .padding(horizontal = 24.dp, vertical = 20.dp)
     ) {
         Column {
-            Text(text = title, style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onPrimary)
+            Text(text = title, style = MaterialTheme.typography.headlineMedium, color = Color.White)
             if (!subtitle.isNullOrBlank()) {
                 Spacer(modifier = Modifier.height(4.dp))
-                Text(text = subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f))
+                Text(text = subtitle, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.9f))
             }
         }
     }
